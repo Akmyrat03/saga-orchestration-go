@@ -1,0 +1,8 @@
+server:
+  port: 8081
+store:
+  host: hotel-db
+  port: 5432
+  user: hoteluser
+  password: secret
+  dbname: hoteldb

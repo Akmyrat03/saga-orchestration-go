@@ -1,0 +1,8 @@
+server:
+  port: 8082
+store:
+  host: payment-db
+  port: 5432
+  user: paymentuser
+  password: secret
+  dbname: paymentdb

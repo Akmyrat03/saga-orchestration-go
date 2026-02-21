@@ -1,0 +1,8 @@
+server:
+  port: 8080
+store:
+  host: reservation-db
+  port: 5432
+  user: reservationuser
+  password: secret
+  dbname: reservationdb

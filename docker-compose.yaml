@@ -1,0 +1,316 @@
+services:
+  ######## rabbitmq ########
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    restart: always
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: admin
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmqctl", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - local-network
+
+  rabbitmq-setup:
+    image: curlimages/curl:latest
+    container_name: rabbitmq-setup
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    command: >
+      sh -c "
+        echo 'Waiting for RabbitMQ to start...' && sleep 5;
+
+        # 1. Create Exchanges
+        curl -u admin:admin -X PUT http://rabbitmq:15672/api/exchanges/%2f/room-booking.inbox.events -d '{\"type\":\"fanout\",\"durable\":true}';
+        curl -u admin:admin -X PUT http://rabbitmq:15672/api/exchanges/%2f/room-booking.outbox.events -d '{\"type\":\"fanout\",\"durable\":true}';
+        curl -u admin:admin -X PUT http://rabbitmq:15672/api/exchanges/%2f/payment.inbox.events -d '{\"type\":\"fanout\",\"durable\":true}';
+        curl -u admin:admin -X PUT http://rabbitmq:15672/api/exchanges/%2f/payment.outbox.events -d '{\"type\":\"fanout\",\"durable\":true}';
+
+        # 2. Create Destination Queues
+        curl -u admin:admin -X PUT http://rabbitmq:15672/api/queues/%2f/hotel-inbox -d '{\"durable\":true}';
+        curl -u admin:admin -X PUT http://rabbitmq:15672/api/queues/%2f/payment-inbox -d '{\"durable\":true}';
+        curl -u admin:admin -X PUT http://rabbitmq:15672/api/queues/%2f/reservation-inbox -d '{\"durable\":true}';
+
+        # 3. Bindings
+        curl -u admin:admin -X POST http://rabbitmq:15672/api/bindings/%2f/e/room-booking.inbox.events/q/hotel-inbox;
+        curl -u admin:admin -X POST http://rabbitmq:15672/api/bindings/%2f/e/payment.inbox.events/q/payment-inbox;
+        curl -u admin:admin -X POST http://rabbitmq:15672/api/bindings/%2f/e/room-booking.outbox.events/q/reservation-inbox;
+        curl -u admin:admin -X POST http://rabbitmq:15672/api/bindings/%2f/e/payment.outbox.events/q/reservation-inbox;
+
+        echo 'RabbitMQ Setup Complete.';
+      "
+    networks:
+      - local-network
+
+  #  ######## debezium server instances ########
+  debezium-hotel:
+    image: debezium/server:2.4
+    container_name: debezium-hotel
+    restart: always
+    depends_on:
+      hotel-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      rabbitmq-setup:
+        condition: service_completed_successfully
+    environment:
+      DEBEZIUM_SINK_TYPE: rabbitmq
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_HOST: rabbitmq
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_PORT: 5672
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_USERNAME: admin
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_PASSWORD: admin
+      
+      DEBEZIUM_SOURCE_CONNECTOR_CLASS: io.debezium.connector.postgresql.PostgresConnector
+      DEBEZIUM_SOURCE_PLUGIN_NAME: pgoutput
+      DEBEZIUM_SOURCE_TASKS_MAX: 1
+      DEBEZIUM_SOURCE_DATABASE_HOSTNAME: hotel-db
+      DEBEZIUM_SOURCE_DATABASE_PORT: 5432
+      DEBEZIUM_SOURCE_DATABASE_USER: hoteluser
+      DEBEZIUM_SOURCE_DATABASE_PASSWORD: secret
+      DEBEZIUM_SOURCE_DATABASE_DBNAME: hoteldb
+      DEBEZIUM_SOURCE_TOPIC_PREFIX: hoteldb
+      DEBEZIUM_SOURCE_SCHEMA_INCLUDE_LIST: public
+      DEBEZIUM_SOURCE_TABLE_INCLUDE_LIST: public.outboxevent
+      DEBEZIUM_SOURCE_TOMBSTONES_ON_DELETE: "false"
+      
+      DEBEZIUM_SOURCE_TRANSFORMS: outbox
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_TABLE_EXPAND_JSON_PAYLOAD: "true"
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_TYPE: io.debezium.transforms.outbox.EventRouter
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_ROUTE_TOPIC_REPLACEMENT: \$${routedByValue}.outbox.events
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_TABLE_FIELDS_ADDITIONAL_PLACEMENT: id:header:id,type:header:eventType,aggregateid:header:sagaId
+      DEBEZIUM_SOURCE_POLL_INTERVAL_MS: 100
+      
+      DEBEZIUM_SOURCE_OFFSET_STORAGE_FILE_FILENAME: /tmp/offsets.dat
+      DEBEZIUM_SOURCE_OFFSET_FLUSH_INTERVAL_MS: 0
+      DEBEZIUM_FORMAT_VALUE: json
+      DEBEZIUM_FORMAT_VALUE_SCHEMAS_ENABLE: "false"
+      DEBEZIUM_FORMAT_KEY: json
+      DEBEZIUM_FORMAT_KEY_SCHEMAS_ENABLE: "false"
+    volumes:
+      - debezium_hotel_data:/data
+    networks:
+      - local-network
+
+  debezium-payment:
+    image: debezium/server:2.4
+    container_name: debezium-payment
+    restart: always
+    depends_on:
+      payment-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      rabbitmq-setup:
+        condition: service_completed_successfully
+    environment:
+      DEBEZIUM_SINK_TYPE: rabbitmq
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_HOST: rabbitmq
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_PORT: 5672
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_USERNAME: admin
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_PASSWORD: admin
+      
+      DEBEZIUM_SOURCE_CONNECTOR_CLASS: io.debezium.connector.postgresql.PostgresConnector
+      DEBEZIUM_SOURCE_PLUGIN_NAME: pgoutput
+      DEBEZIUM_SOURCE_TASKS_MAX: 1
+      DEBEZIUM_SOURCE_DATABASE_HOSTNAME: payment-db
+      DEBEZIUM_SOURCE_DATABASE_PORT: 5432
+      DEBEZIUM_SOURCE_DATABASE_USER: paymentuser
+      DEBEZIUM_SOURCE_DATABASE_PASSWORD: secret
+      DEBEZIUM_SOURCE_DATABASE_DBNAME: paymentdb
+      DEBEZIUM_SOURCE_TOPIC_PREFIX: paymentdb
+      DEBEZIUM_SOURCE_SCHEMA_INCLUDE_LIST: public
+      DEBEZIUM_SOURCE_TABLE_INCLUDE_LIST: public.outboxevent
+      DEBEZIUM_SOURCE_TOMBSTONES_ON_DELETE: "false"
+      
+      DEBEZIUM_SOURCE_TRANSFORMS: outbox
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_TABLE_EXPAND_JSON_PAYLOAD: "true"
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_TYPE: io.debezium.transforms.outbox.EventRouter
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_ROUTE_TOPIC_REPLACEMENT: \$${routedByValue}.outbox.events
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_TABLE_FIELDS_ADDITIONAL_PLACEMENT: id:header:id,type:header:eventType,aggregateid:header:sagaId
+      DEBEZIUM_SOURCE_POLL_INTERVAL_MS: 100
+      
+      DEBEZIUM_SOURCE_OFFSET_STORAGE_FILE_FILENAME: /tmp/offsets.dat
+      DEBEZIUM_SOURCE_OFFSET_FLUSH_INTERVAL_MS: 0
+      DEBEZIUM_FORMAT_VALUE: json
+      DEBEZIUM_FORMAT_VALUE_SCHEMAS_ENABLE: "false"
+      DEBEZIUM_FORMAT_KEY: json
+      DEBEZIUM_FORMAT_KEY_SCHEMAS_ENABLE: "false"
+    volumes:
+      - debezium_payment_data:/data
+    networks:
+      - local-network
+
+  debezium-reservation:
+    image: debezium/server:2.4
+    container_name: debezium-reservation
+    restart: always
+    depends_on:
+      reservation-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      rabbitmq-setup:
+        condition: service_completed_successfully
+    environment:
+      DEBEZIUM_SINK_TYPE: rabbitmq
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_HOST: rabbitmq
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_PORT: 5672
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_USERNAME: admin
+      DEBEZIUM_SINK_RABBITMQ_CONNECTION_PASSWORD: admin
+      
+      DEBEZIUM_SOURCE_CONNECTOR_CLASS: io.debezium.connector.postgresql.PostgresConnector
+      DEBEZIUM_SOURCE_PLUGIN_NAME: pgoutput
+      DEBEZIUM_SOURCE_TASKS_MAX: 1
+      DEBEZIUM_SOURCE_DATABASE_HOSTNAME: reservation-db
+      DEBEZIUM_SOURCE_DATABASE_PORT: 5432
+      DEBEZIUM_SOURCE_DATABASE_USER: reservationuser
+      DEBEZIUM_SOURCE_DATABASE_PASSWORD: secret
+      DEBEZIUM_SOURCE_DATABASE_DBNAME: reservationdb
+      DEBEZIUM_SOURCE_TOPIC_PREFIX: reservationdb
+      DEBEZIUM_SOURCE_SCHEMA_INCLUDE_LIST: public
+      DEBEZIUM_SOURCE_TABLE_INCLUDE_LIST: public.outboxevent
+      DEBEZIUM_SOURCE_TOMBSTONES_ON_DELETE: "false"
+      
+      DEBEZIUM_SOURCE_TRANSFORMS: outbox
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_TABLE_EXPAND_JSON_PAYLOAD: "true"
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_TYPE: io.debezium.transforms.outbox.EventRouter
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_ROUTE_TOPIC_REPLACEMENT: \$${routedByValue}.inbox.events
+      DEBEZIUM_SOURCE_TRANSFORMS_OUTBOX_TABLE_FIELDS_ADDITIONAL_PLACEMENT: id:header:id,type:header:eventType,aggregateid:header:sagaId
+      DEBEZIUM_SOURCE_POLL_INTERVAL_MS: 100
+      
+      DEBEZIUM_SOURCE_OFFSET_STORAGE_FILE_FILENAME: /tmp/offsets.dat
+      DEBEZIUM_SOURCE_OFFSET_FLUSH_INTERVAL_MS: 0
+      DEBEZIUM_FORMAT_VALUE: json
+      DEBEZIUM_FORMAT_VALUE_SCHEMAS_ENABLE: "false"
+      DEBEZIUM_FORMAT_KEY: json
+      DEBEZIUM_FORMAT_KEY_SCHEMAS_ENABLE: "false"
+    volumes:
+      - debezium_reservation_data:/data
+    networks:
+      - local-network
+
+  #  ######## hotel service ########
+  hotel-db:
+    image: 'postgres:16'
+    container_name: 'hotel-db'
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=hoteluser
+      - POSTGRES_PASSWORD=secret
+      - POSTGRES_DB=hoteldb
+      - PGPASSWORD=secret
+    ports:
+      - '5433:5432'
+    volumes:
+      - './hotel/schema/schema.sql:/docker-entrypoint-initdb.d/schema.sql'
+    command: "postgres -c wal_level=logical"
+    healthcheck:
+      test: "pg_isready -U hoteluser -d hoteldb"
+    networks:
+      - local-network
+
+  hotel-service:
+    container_name: 'hotel-service'
+    build:
+      context: .
+      dockerfile: hotel/Dockerfile.dev
+    ports:
+      - '8081:8081'
+    depends_on:
+      hotel-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - local-network
+
+  ######## payment service ########
+  payment-db:
+    image: 'postgres:16'
+    container_name: 'payment-db'
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=paymentuser
+      - POSTGRES_PASSWORD=secret
+      - POSTGRES_DB=paymentdb
+      - PGPASSWORD=secret
+    ports:
+      - '5434:5432'
+    volumes:
+      - './payment/schema/schema.sql:/docker-entrypoint-initdb.d/schema.sql'
+    command: "postgres -c wal_level=logical"
+    healthcheck:
+      test: "pg_isready -U paymentuser -d paymentdb"
+    networks:
+      - local-network
+
+  payment-service:
+    container_name: 'payment-service'
+    build:
+      context: .
+      dockerfile: payment/Dockerfile.dev
+    ports:
+      - '8082:8082'
+    depends_on:
+      payment-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - local-network
+
+  ######## reservation service ########
+  reservation-db:
+    image: 'postgres:16'
+    container_name: 'reservation-db'
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=reservationuser
+      - POSTGRES_PASSWORD=secret
+      - POSTGRES_DB=reservationdb
+      - PGPASSWORD=secret
+    ports:
+      - '5435:5432'
+    volumes:
+      - './reservation/schema/schema.sql:/docker-entrypoint-initdb.d/init.sql'
+    command: "postgres -c wal_level=logical"
+    healthcheck:
+      test: "pg_isready -U reservationuser -d reservationdb"
+    networks:
+      - local-network
+
+  reservation-service:
+    container_name: 'reservation-service'
+    build:
+      context: .
+      dockerfile: reservation/Dockerfile.dev
+    ports:
+      - '8080:8080'
+    depends_on:
+      reservation-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - local-network
+
+volumes:
+  rabbitmq_data:
+  debezium_hotel_data:
+  debezium_payment_data:
+  debezium_reservation_data:
+
+networks:
+  local-network:
+    name: go-saga-orchestration-network

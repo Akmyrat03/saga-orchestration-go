@@ -1,0 +1,9 @@
+{
+    "hotelId": 1,
+    "roomId": 2,
+    "guestId": 10001,
+    "startDate": "2026-01-01",
+    "endDate": "2026-01-10",
+    "paymentDue": 5400,
+    "creditCardNo": "************7777"
+}
